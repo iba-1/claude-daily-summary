@@ -150,6 +150,83 @@ class TestLoadConfig(unittest.TestCase):
         os.unlink(f.name)
 
 
+class TestLoadEnv(unittest.TestCase):
+    def test_loads_env_file(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".env", delete=False) as f:
+            f.write("TEST_CDS_VAR=hello_world\n")
+            f.flush()
+            # Ensure not already set
+            os.environ.pop("TEST_CDS_VAR", None)
+            cds.load_env(f.name)
+            self.assertEqual(os.environ.get("TEST_CDS_VAR"), "hello_world")
+            del os.environ["TEST_CDS_VAR"]
+        os.unlink(f.name)
+
+    def test_strips_quotes(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".env", delete=False) as f:
+            f.write('TEST_CDS_QUOTED="some_value"\n')
+            f.flush()
+            os.environ.pop("TEST_CDS_QUOTED", None)
+            cds.load_env(f.name)
+            self.assertEqual(os.environ.get("TEST_CDS_QUOTED"), "some_value")
+            del os.environ["TEST_CDS_QUOTED"]
+        os.unlink(f.name)
+
+    def test_skips_comments_and_blanks(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".env", delete=False) as f:
+            f.write("# comment\n\nTEST_CDS_REAL=yes\n")
+            f.flush()
+            os.environ.pop("TEST_CDS_REAL", None)
+            cds.load_env(f.name)
+            self.assertEqual(os.environ.get("TEST_CDS_REAL"), "yes")
+            del os.environ["TEST_CDS_REAL"]
+        os.unlink(f.name)
+
+    def test_does_not_override_existing(self):
+        os.environ["TEST_CDS_EXIST"] = "original"
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".env", delete=False) as f:
+            f.write("TEST_CDS_EXIST=overridden\n")
+            f.flush()
+            cds.load_env(f.name)
+            self.assertEqual(os.environ["TEST_CDS_EXIST"], "original")
+            del os.environ["TEST_CDS_EXIST"]
+        os.unlink(f.name)
+
+    def test_missing_file_is_noop(self):
+        cds.load_env("/nonexistent/file.env")  # Should not raise
+
+    def test_handles_single_quotes(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".env", delete=False) as f:
+            f.write("TEST_CDS_SQ='single_quoted'\n")
+            f.flush()
+            os.environ.pop("TEST_CDS_SQ", None)
+            cds.load_env(f.name)
+            self.assertEqual(os.environ.get("TEST_CDS_SQ"), "single_quoted")
+            del os.environ["TEST_CDS_SQ"]
+        os.unlink(f.name)
+
+
+class TestWriteEnvFile(unittest.TestCase):
+    def test_writes_with_restricted_perms(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "test.env"
+            cds.write_env_file({"MY_KEY": "my_value"}, str(path))
+            self.assertTrue(path.exists())
+            # Check permissions (owner read/write only)
+            mode = oct(path.stat().st_mode)[-3:]
+            self.assertEqual(mode, "600")
+            content = path.read_text()
+            self.assertIn("MY_KEY=my_value", content)
+
+    def test_writes_multiple_entries(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "test.env"
+            cds.write_env_file({"A": "1", "B": "2"}, str(path))
+            content = path.read_text()
+            self.assertIn("A=1", content)
+            self.assertIn("B=2", content)
+
+
 class TestGetGhBaseUrl(unittest.TestCase):
     def test_matches_keyword(self):
         config = {"github_repos": {"my-api": "https://github.com/org/my-api"}}

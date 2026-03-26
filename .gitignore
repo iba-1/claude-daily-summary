@@ -1,6 +1,8 @@
 config.json
+summary.env
+*.env
+!*.env.example
 *.log
 __pycache__/
 *.pyc
 .DS_Store
-.env

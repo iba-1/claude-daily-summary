@@ -38,44 +38,23 @@ git clone https://github.com/iba-1/claude-daily-summary.git
 cd claude-daily-summary
 ```
 
-### 2. Set up your email provider
-
-**Option A: Resend** (recommended — [free tier](https://resend.com), simplest setup)
-
-```bash
-# Sign up at resend.com, get an API key
-echo 'export RESEND_API_KEY="re_your_key_here"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-**Option B: SendGrid**
-
-```bash
-echo 'export SENDGRID_API_KEY="SG.your_key_here"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-**Option C: SMTP** (Gmail, Outlook, etc.)
-
-```bash
-# For Gmail: use an App Password (Settings → Security → App Passwords)
-echo 'export SMTP_PASSWORD="your_app_password"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-### 3. Configure
-
-Run the interactive setup:
+### 2. Run the setup wizard
 
 ```bash
 python3 claude_daily_summary.py --setup
 ```
 
-Or copy and edit the example config:
+This creates two files:
+- `~/.claude/summary-config.json` — settings (email, provider, repos, theme)
+- `~/.claude/summary.env` — secrets (API keys) with `0600` permissions
+
+Or configure manually:
 
 ```bash
 cp config.example.json ~/.claude/summary-config.json
-# Edit with your email, provider, and GitHub repos
+cp summary.env.example ~/.claude/summary.env
+chmod 600 ~/.claude/summary.env
+# Edit both files with your values
 ```
 
 ### 4. Test
@@ -89,6 +68,8 @@ python3 claude_daily_summary.py
 ```
 
 ### 5. Schedule
+
+Secrets are loaded from `~/.claude/summary.env` automatically — no need to put API keys in crontab or launchd.
 
 **macOS (launchd):**
 
@@ -113,11 +94,6 @@ Create `~/Library/LaunchAgents/com.claude-daily-summary.plist`:
         <key>Minute</key>
         <integer>30</integer>
     </dict>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>RESEND_API_KEY</key>
-        <string>re_your_key_here</string>
-    </dict>
 </dict>
 </plist>
 ```
@@ -129,11 +105,10 @@ launchctl load ~/Library/LaunchAgents/com.claude-daily-summary.plist
 **Linux (crontab):**
 
 ```bash
-# Edit crontab
 crontab -e
 
 # Add (17:30 local time):
-30 17 * * * RESEND_API_KEY=re_your_key /usr/bin/python3 /path/to/claude_daily_summary.py
+30 17 * * * /usr/bin/python3 /path/to/claude_daily_summary.py
 ```
 
 **Claude Code Remote Trigger:**
@@ -142,7 +117,7 @@ If you use Claude Code's Remote Triggers with a bridge environment:
 
 ```bash
 # The trigger prompt is just:
-source ~/.zshrc; python3 /path/to/claude_daily_summary.py
+python3 /path/to/claude_daily_summary.py
 ```
 
 ## Configuration
@@ -175,13 +150,28 @@ source ~/.zshrc; python3 /path/to/claude_daily_summary.py
 | `smtp_port` | SMTP server port (SMTP only) | `587` |
 | `smtp_user` | SMTP username (SMTP only) | |
 
-### Environment Variables
+### Secrets (`~/.claude/summary.env`)
+
+Secrets are stored in a dedicated `.env` file, **not** in your shell profile. The file is created with `0600` permissions (owner-only) by `--setup`.
+
+```bash
+# ~/.claude/summary.env
+RESEND_API_KEY=re_your_key_here
+# or
+SENDGRID_API_KEY=SG.your_key_here
+# or
+SMTP_PASSWORD=your_app_password
+```
 
 | Variable | Provider | Description |
 |----------|----------|-------------|
 | `RESEND_API_KEY` | Resend | API key from [resend.com](https://resend.com) |
 | `SENDGRID_API_KEY` | SendGrid | API key from [sendgrid.com](https://sendgrid.com) |
 | `SMTP_PASSWORD` | SMTP | Password or app password for SMTP auth |
+
+**Load order:** `.env` file first, then environment variables. Env vars always take precedence (so you can override the file in CI/cron if needed).
+
+> **Why not `.zshrc`?** Shell profiles are `644` by default (world-readable), loaded into every shell session, and easy to accidentally commit with dotfiles. A dedicated `.env` file with `0600` perms isolates secrets to where they're needed.
 
 ## CLI Flags
 
@@ -192,6 +182,7 @@ Options:
   --dry-run           Build email and print HTML to stdout (don't send)
   --date YYYY-MM-DD   Summarize a specific date instead of today
   --config PATH       Path to config JSON file
+  --env PATH          Path to .env file with secrets
   --setup             Interactive first-time configuration
   --version           Show version
   -h, --help          Show help
@@ -199,7 +190,8 @@ Options:
 
 ## Security
 
-- **Secrets scrubbed** — API keys, JWTs, AWS credentials, connection strings, private keys are stripped from conversation data before it's sent to the AI model or included in the email
+- **Secrets in dedicated `.env` file** — not in `.zshrc` or shell profiles. Created with `0600` permissions (owner-only). Never committed to git.
+- **Conversation data scrubbed** — API keys, JWTs, AWS credentials, connection strings, private keys are stripped before sending to AI or email
 - **API keys stay in-process** — email is sent via Python `urllib`, not `curl`, so tokens never appear in `ps aux`
 - **Logs restricted** — log files are created with `0600` permissions (owner-only)
 - **Error emails are generic** — stack traces stay in local logs, never sent via email
@@ -211,7 +203,7 @@ Options:
 python3 -m unittest test_claude_daily_summary -v
 ```
 
-50 tests covering secret scrubbing, GitHub reference extraction, HTML sanitization (XSS prevention), config loading, session extraction, and email provider selection.
+58 tests covering secret scrubbing, `.env` file loading, GitHub reference extraction, HTML sanitization (XSS prevention), config loading, session extraction, and email provider selection.
 
 ## Requirements
 

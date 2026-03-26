@@ -15,10 +15,13 @@ Requirements:
     - Python 3.9+ (stdlib only, no pip dependencies)
 
 Configuration:
-    Default config path: ~/.claude/summary-config.json
-    See config.example.json for format.
+    Config: ~/.claude/summary-config.json  (settings, repos, theme)
+    Secrets: ~/.claude/summary.env          (API keys — chmod 600)
 
-Environment variables:
+    Secrets are loaded from the .env file first, then fall back to
+    environment variables. The .env file is never committed to git.
+
+Secrets (in .env file or environment):
     RESEND_API_KEY    — Required if using Resend provider
     SENDGRID_API_KEY  — Required if using SendGrid provider
     SMTP_PASSWORD     — Required if using SMTP provider
@@ -41,11 +44,12 @@ from email.mime.text import MIMEText
 from html import escape
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # ── Defaults ─────────────────────────────────────────────────
 
 DEFAULT_CONFIG_PATH = Path.home() / ".claude" / "summary-config.json"
+DEFAULT_ENV_PATH = Path.home() / ".claude" / "summary.env"
 CLAUDE_PROJECTS_DIR = Path.home() / ".claude" / "projects"
 LOG_DIR = Path.home() / ".claude" / "logs"
 USERNAME = Path.home().name
@@ -68,6 +72,56 @@ def scrub_secrets(text):
     for pattern in SECRET_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
     return text
+
+
+# ── Environment File ─────────────────────────────────────────
+
+def load_env(env_path=None):
+    """Load secrets from a .env file into os.environ.
+
+    Only sets variables that are not already set in the environment,
+    so real env vars always take precedence.
+
+    File format: KEY=VALUE (one per line, # comments, empty lines ignored).
+    Quotes around values are stripped.
+    """
+    path = Path(env_path) if env_path else DEFAULT_ENV_PATH
+    if not path.exists():
+        return
+
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip("'\"")
+                # Don't override existing env vars
+                if key and key not in os.environ:
+                    os.environ[key] = value
+    except OSError:
+        pass
+
+
+def write_env_file(entries, env_path=None):
+    """Write secrets to a .env file with restricted permissions (0600)."""
+    path = Path(env_path) if env_path else DEFAULT_ENV_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    lines = ["# Claude Daily Summary — secrets", f"# Generated {datetime.now().strftime('%Y-%m-%d')}", ""]
+    for key, value in entries.items():
+        lines.append(f"{key}={value}")
+    lines.append("")
+
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines))
+
+    return path
 
 
 # ── Configuration ────────────────────────────────────────────
@@ -101,6 +155,8 @@ def interactive_setup():
     print("Claude Daily Summary — Setup\n")
 
     config = {}
+    env_secrets = {}
+
     config["email_to"] = input("Recipient email address: ").strip()
 
     print("\nEmail provider options:")
@@ -112,18 +168,24 @@ def interactive_setup():
     if choice == "2":
         config["email_provider"] = "sendgrid"
         config["email_from"] = input("Sender email: ").strip()
-        print("\nSet SENDGRID_API_KEY in your shell profile.")
+        api_key = input("SendGrid API key (leave blank to set later): ").strip()
+        if api_key:
+            env_secrets["SENDGRID_API_KEY"] = api_key
     elif choice == "3":
         config["email_provider"] = "smtp"
         config["smtp_host"] = input("SMTP host (e.g. smtp.gmail.com): ").strip()
         config["smtp_port"] = int(input("SMTP port [587]: ").strip() or "587")
         config["smtp_user"] = input("SMTP username (your email): ").strip()
         config["email_from"] = config["smtp_user"]
-        print("\nSet SMTP_PASSWORD in your shell profile.")
+        password = input("SMTP password / app password (leave blank to set later): ").strip()
+        if password:
+            env_secrets["SMTP_PASSWORD"] = password
     else:
         config["email_provider"] = "resend"
         config["email_from"] = "onboarding@resend.dev"
-        print("\nSet RESEND_API_KEY in your shell profile.")
+        api_key = input("Resend API key (leave blank to set later): ").strip()
+        if api_key:
+            env_secrets["RESEND_API_KEY"] = api_key
 
     print("\nGitHub repos (for clickable issue links in emails).")
     print("Enter project keyword and repo URL. Empty line to finish.")
@@ -140,12 +202,22 @@ def interactive_setup():
     config["claude_model"] = "haiku"
     config["theme"] = "dark"
 
+    # Save config (no secrets)
     DEFAULT_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(DEFAULT_CONFIG_PATH, "w") as f:
         json.dump(config, f, indent=2)
-
     print(f"\nConfig saved to {DEFAULT_CONFIG_PATH}")
-    print("Run `python claude_daily_summary.py --dry-run` to test.")
+
+    # Save secrets to .env file
+    if env_secrets:
+        env_path = write_env_file(env_secrets)
+        print(f"Secrets saved to {env_path} (permissions: 0600)")
+    else:
+        print(f"\nNo secrets provided. Add them later to {DEFAULT_ENV_PATH}")
+        print(f"  Example: echo 'RESEND_API_KEY=re_your_key' > {DEFAULT_ENV_PATH}")
+        print(f"  Then: chmod 600 {DEFAULT_ENV_PATH}")
+
+    print("\nRun `python claude_daily_summary.py --dry-run` to test.")
 
 
 # ── Logging ──────────────────────────────────────────────────
@@ -742,6 +814,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Build email and print HTML to stdout, don't send")
     parser.add_argument("--date", type=str, default=None, help="Summarize a specific date (YYYY-MM-DD)")
     parser.add_argument("--config", type=str, default=None, help="Path to config JSON file")
+    parser.add_argument("--env", type=str, default=None, help="Path to .env file with secrets")
     parser.add_argument("--setup", action="store_true", help="Interactive first-time setup")
     parser.add_argument("--version", action="version", version=f"claude-daily-summary {__version__}")
     args = parser.parse_args()
@@ -751,6 +824,7 @@ def main():
         return
 
     setup_logging()
+    load_env(args.env)  # Load secrets from .env before anything else
     config = load_config(args.config)
     target_date = args.date or datetime.now().strftime("%Y-%m-%d")
     subject = f"\U0001f4cb Claude Code Summary \u2014 {target_date}"
