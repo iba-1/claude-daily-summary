@@ -1,0 +1,11 @@
+{
+  "email_to": "you@example.com",
+  "email_from": "onboarding@resend.dev",
+  "email_provider": "resend",
+  "claude_model": "haiku",
+  "github_repos": {
+    "my-backend": "https://github.com/yourorg/my-backend",
+    "my-frontend": "https://github.com/yourorg/my-frontend"
+  },
+  "theme": "dark"
+}
