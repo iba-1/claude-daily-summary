@@ -287,8 +287,9 @@ def get_sessions(target_date=None):
     sessions = []
     for pdir in project_dirs:
         for jf in glob.glob(os.path.join(pdir, "*.jsonl")):
+            # Quick pre-filter: skip files not modified recently (saves parsing old files)
             mtime = datetime.fromtimestamp(os.path.getmtime(jf))
-            if mtime.strftime("%Y-%m-%d") != target_date:
+            if abs((datetime.strptime(target_date, "%Y-%m-%d") - mtime).days) > 1:
                 continue
 
             project = os.path.basename(pdir.rstrip("/"))
@@ -305,21 +306,34 @@ def get_sessions(target_date=None):
             files_modified = set()
             commands_run = []
             msg_count = 0
-            first_ts = None
-            last_ts = None
+            first_ts_on_date = None
+            last_ts_on_date = None
 
             try:
                 with open(jf) as f:
                     for line in f:
                         try:
                             entry = json.loads(line)
-                            msg_count += 1
 
                             ts = entry.get("timestamp", "")
+                            # Only process messages whose timestamp falls on target_date
+                            msg_date = ""
+                            msg_time = ""
                             if ts:
-                                if not first_ts:
-                                    first_ts = ts
-                                last_ts = ts
+                                try:
+                                    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                                    msg_date = dt.strftime("%Y-%m-%d")
+                                    msg_time = dt.strftime("%H:%M")
+                                except (ValueError, TypeError):
+                                    pass
+                            if msg_date and msg_date != target_date:
+                                continue
+
+                            msg_count += 1
+                            if ts and msg_date == target_date:
+                                if not first_ts_on_date:
+                                    first_ts_on_date = ts
+                                last_ts_on_date = ts
 
                             raw_content = entry.get("message", {}).get("content", "")
                             full_text = extract_text_from_content(raw_content)
@@ -330,12 +344,14 @@ def get_sessions(target_date=None):
                                     continue
                                 cleaned = clean_text(full_text)
                                 if len(cleaned) > 5:
-                                    user_messages.append(scrub_secrets(cleaned[:500]))
+                                    prefix = f"[{msg_time}] " if msg_time else ""
+                                    user_messages.append(prefix + scrub_secrets(cleaned[:500]))
 
                             elif entry.get("type") == "assistant":
                                 cleaned = clean_text(full_text)
                                 if len(cleaned) > 50:
-                                    assistant_messages.append(scrub_secrets(cleaned[:500]))
+                                    prefix = f"[{msg_time}] " if msg_time else ""
+                                    assistant_messages.append(prefix + scrub_secrets(cleaned[:500]))
 
                             elif entry.get("type") == "tool_use":
                                 tool_input = entry.get("data", {}).get("input", {})
@@ -357,10 +373,10 @@ def get_sessions(target_date=None):
 
             if msg_count > 2:
                 duration = ""
-                if first_ts and last_ts:
+                if first_ts_on_date and last_ts_on_date:
                     try:
-                        t1 = datetime.fromisoformat(first_ts.replace("Z", "+00:00"))
-                        t2 = datetime.fromisoformat(last_ts.replace("Z", "+00:00"))
+                        t1 = datetime.fromisoformat(first_ts_on_date.replace("Z", "+00:00"))
+                        t2 = datetime.fromisoformat(last_ts_on_date.replace("Z", "+00:00"))
                         mins = int((t2 - t1).total_seconds() / 60)
                         duration = f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins}m"
                     except (ValueError, TypeError):
@@ -426,15 +442,18 @@ def summarize_with_claude(extract_text, config):
     model = config.get("claude_model", "haiku")
 
     prompt = f"""You are writing a detailed daily work digest for a developer.
-Analyze these Claude Code sessions and produce a JSON object with two fields:
+Analyze these Claude Code sessions and produce a JSON object with two fields.
+
+IMPORTANT: Messages include [HH:MM] timestamps. Use these to understand the chronological flow of work within each session. Only describe work that happened on the target date — ignore any references to prior days.
 
 1. "tldr": an array of short bullet-point strings (1 line each) summarizing the entire day's highlights. Max 5-6 bullets. Focus on the most impactful outcomes.
 
 2. "sessions": an array where each element represents one session with:
    - "project": project name (string)
    - "duration": session duration (string)
+   - "time_range": start and end time of today's activity, e.g. "09:15 – 12:30" (string)
    - "headline": a 2-line summary — concise but informative (string)
-   - "details": a detailed 4-8 sentence paragraph covering what was done, how, and why. Be specific — mention function names, file names, architectural decisions. (string)
+   - "details": a detailed 4-8 sentence paragraph covering what was done, how, and why. Describe the work chronologically using the timestamps. Be specific — mention function names, file names, architectural decisions. (string)
    - "gh_issues": array of objects with "number" (string, just digits) and "action" (string: "closed", "created PR", "triaged", "worked on", "referenced", "reviewed")
    - "files": array of key files modified (strings, short relative paths)
    - "decisions": array of key decisions made (strings)
@@ -748,7 +767,7 @@ def build_html_email(summary_data, sessions, target_date, config):
                 <table style="width:100%;border-collapse:collapse;margin-bottom:14px;">
                 <tr>
                     <td style="padding:0;"><span style="color:{status_color};font-size:12px;font-weight:600;">{status_label}</span></td>
-                    <td style="padding:0;text-align:right;"><span style="color:{T['text_secondary']};font-size:12px;">\U0001f552 {escape(duration)}</span></td>
+                    <td style="padding:0;text-align:right;"><span style="color:{T['text_secondary']};font-size:12px;">\U0001f552 {escape(item.get("time_range", duration) if item.get("time_range") else duration)}{f" ({escape(duration)})" if item.get("time_range") and duration else ""}</span></td>
                 </tr></table>
                 <div style="color:{T['text']};font-size:15px;font-weight:600;line-height:1.5;margin-bottom:12px;">{headline}</div>
                 <div style="color:{T['text_mid']};font-size:13px;line-height:1.7;padding:14px 16px;

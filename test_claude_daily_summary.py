@@ -331,6 +331,24 @@ class TestGetSessions(unittest.TestCase):
 
             self.assertEqual(sessions[0]["duration"], "1h 15m")
 
+    def test_excludes_sessions_from_other_dates(self):
+        """Sessions whose timestamps fall on a different date should not appear."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            today = datetime.now().strftime("%Y-%m-%d")
+            yesterday = "2026-03-26"
+            entries = [
+                {"type": "user", "message": {"content": "old work"}, "timestamp": f"{yesterday}T10:00:00Z"},
+                {"type": "assistant", "message": {"content": "I did the old work, here is a detailed response about it."}, "timestamp": f"{yesterday}T10:30:00Z"},
+                {"type": "user", "message": {"content": "more old work"}, "timestamp": f"{yesterday}T11:00:00Z"},
+            ]
+            self._make_jsonl(tmpdir, "proj", entries)
+
+            with patch.object(cds, "CLAUDE_PROJECTS_DIR", Path(tmpdir)):
+                with patch.object(cds, "USERNAME", "testuser"):
+                    sessions = cds.get_sessions(today)
+
+            self.assertEqual(len(sessions), 0)
+
 
 class TestBuildExtractText(unittest.TestCase):
     def test_formats_sessions(self):
