@@ -84,7 +84,7 @@ Create `~/Library/LaunchAgents/com.claude-daily-summary.plist`:
     <string>com.claude-daily-summary</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/python3</string>
+        <string>/opt/homebrew/bin/python3</string>
         <string>/path/to/claude_daily_summary.py</string>
     </array>
     <key>StartCalendarInterval</key>
@@ -94,9 +94,22 @@ Create `~/Library/LaunchAgents/com.claude-daily-summary.plist`:
         <key>Minute</key>
         <integer>30</integer>
     </dict>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/YOU/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/YOU</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/Users/YOU/.claude/logs/launchd-summary-stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOU/.claude/logs/launchd-summary-stderr.log</string>
 </dict>
 </plist>
 ```
+
+> **Important:** launchd does not source your shell profile, so `claude` CLI and environment variables won't be available by default. Make sure `~/.local/bin` (or wherever `claude` is installed) is in the PATH above. Secrets are loaded from `~/.claude/summary.env` automatically by the script.
 
 ```bash
 launchctl load ~/Library/LaunchAgents/com.claude-daily-summary.plist
